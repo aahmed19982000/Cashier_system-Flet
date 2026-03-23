@@ -1,5 +1,14 @@
-echo "venv/
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+venv/
 .env
-.vscode/" > .gitignore
+
+# Database
+*.sqlite3
+*.db
+
+# Editor
+.vscode/
+.idea/
