@@ -6,6 +6,7 @@ from sqlalchemy import func
 import qrcode
 import io
 import base64
+from decimal import Decimal
 
 def _clean(val, default=0.0):
     try:
@@ -26,8 +27,17 @@ def RentalItemsView(page: ft.Page, current_user: dict):
                 from sqlalchemy import or_
                 q = q.filter(or_(RentalItem.uid.ilike(f"%{search}%"),
                                  RentalItem.item_id.in_(inv_ids)))
+
+            sold_status = db.query(Rental_status_choices).filter(Rental_status_choices.status == "مباع").first()
+
             if status_id:
+                # عرض حسب حالة محددة (بما في ذلك مباع إذا اخترت)
                 q = q.filter(RentalItem.status_id == status_id)
+            else:
+                # العرض الافتراضي: استبعاد العناصر المباعة
+                if sold_status:
+                    q = q.filter(RentalItem.status_id != sold_status.id)
+
             items = q.order_by(RentalItem.id.desc()).all()
             result = []
             for ri in items:
@@ -54,10 +64,15 @@ def RentalItemsView(page: ft.Page, current_user: dict):
     def load_stats():
         db = SessionLocal()
         try:
-            total     = db.query(RentalItem).count()
+            sold_status = db.query(Rental_status_choices).filter(Rental_status_choices.status == "مباع").first()
+            total_q = db.query(RentalItem)
+            if sold_status:
+                total_q = total_q.filter(RentalItem.status_id != sold_status.id)
+            total = total_q.count()
+
             available = db.query(RentalItem).join(Rental_status_choices, RentalItem.status_id == Rental_status_choices.id).filter(Rental_status_choices.status == "متاح").count()
-            rented    = db.query(RentalItem).join(Rental_status_choices, RentalItem.status_id == Rental_status_choices.id).filter(Rental_status_choices.status.in_(["مؤجر", "محجوز"])).count()
-            revenue   = db.query(func.sum(RentalOrder.total_price)).scalar() or 0
+            rented = db.query(RentalItem).join(Rental_status_choices, RentalItem.status_id == Rental_status_choices.id).filter(Rental_status_choices.status.in_(["مؤجر", "محجوز"])).count()
+            revenue = db.query(func.sum(RentalOrder.total_price)).scalar() or 0
             return total, available, rented, float(revenue)
         finally:
             db.close()
@@ -71,7 +86,7 @@ def RentalItemsView(page: ft.Page, current_user: dict):
 
     def get_status_color(status):
         return {"متاح": C.COLOR_SUCCESS, "محجوز": C.COLOR_INFO, "مؤجر": C.COLOR_WARNING,
-                "تم الاستلام": "#9f7aea", "تالف": C.COLOR_ERROR}.get(status, C.TEXT_HINT)
+                "تم الاستلام": "#9f7aea", "تالف": C.COLOR_ERROR, "مباع": C.COLOR_ERROR}.get(status, C.TEXT_HINT)
 
     def generate_qr(uid, item_name):
         qr = qrcode.QRCode(version=1, box_size=8, border=4,
@@ -245,12 +260,35 @@ def RentalItemsView(page: ft.Page, current_user: dict):
         inv_items = load_ref(InventoryItem)
         statuses  = load_ref(Rental_status_choices)
 
-        all_inv_options = [
-            {"id": str(i.id),
-             "label": f"{'✅ إيجار' if i.is_rental else '📦'} | {i.name} | متاح: {float(i.quantity):.0f}",
-             "is_rental": i.is_rental}
-            for i in inv_items if float(i.quantity or 0) > 0
-        ]
+        active_status_ids = [s.id for s in statuses if s.status in ["متاح", "محجوز", "مؤجر"]]
+
+        all_inv_options = []
+        db = SessionLocal()
+        try:
+            for i in inv_items:
+                total_qty = float(i.quantity or 0)
+                if total_qty <= 0:
+                    continue
+                if active_status_ids:
+                    rented_count = db.query(RentalItem).filter(
+                        RentalItem.item_id == i.id,
+                        RentalItem.status_id.in_(active_status_ids)
+                    ).count()
+                else:
+                    rented_count = 0
+
+                available_qty = max(0.0, total_qty - float(rented_count))
+                if available_qty <= 0:
+                    continue
+
+                all_inv_options.append({
+                    "id": str(i.id),
+                    "label": f"{'✅ إيجار' if i.is_rental else '📦'} | {i.name} | متاح: {available_qty:.0f}",
+                    "is_rental": i.is_rental,
+                    "available": available_qty,
+                })
+        finally:
+            db.close()
         selected_item = {"id": None}
 
         search_inv   = ft.TextField(hint_text="🔍 ابحث عن صنف...",
@@ -275,6 +313,7 @@ def RentalItemsView(page: ft.Page, current_user: dict):
                         selected_item["id"] = o["id"]
                         lbl_selected.value  = f"✅ {o['label']}"
                         results_col.controls.clear()
+                        update_available()
                         page.update()
                     return select
                 results_col.controls.append(
@@ -312,57 +351,146 @@ def RentalItemsView(page: ft.Page, current_user: dict):
             value=str(statuses[0].id) if statuses else None,
             options=[ft.dropdown.Option(str(s.id), s.status) for s in statuses],
         )
+        txt_quantity = ft.TextField(
+            label="عدد القطع المراد إضافتها", value="1",
+            border_radius=C.RADIUS_SM, bgcolor=C.BG_INPUT, color=C.TEXT_PRIMARY,
+            label_style=ft.TextStyle(color=C.TEXT_SECONDARY),
+            border_color=C.BORDER_COLOR, focused_border_color=C.PRIMARY,
+            keyboard_type=ft.KeyboardType.NUMBER,
+        )
+        lbl_available = ft.Text("", size=C.TEXT_SM, color=C.TEXT_HINT)
         lbl_err = ft.Text("", color=C.COLOR_ERROR, size=C.TEXT_SM)
+
+        def update_available():
+            if selected_item["id"]:
+                db = SessionLocal()
+                try:
+                    inv = db.query(InventoryItem).filter(InventoryItem.id == int(selected_item["id"])).first()
+                    if inv:
+                        active_status_ids = [s.id for s in statuses if s.status in ["متاح", "محجوز", "مؤجر"]]
+                        rented_count = db.query(RentalItem).filter(
+                            RentalItem.item_id == inv.id,
+                            RentalItem.status_id.in_(active_status_ids)
+                        ).count() if active_status_ids else 0
+                        available = max(0.0, float(inv.quantity or 0) - float(rented_count))
+                        lbl_available.value = f"متاح: {available:.0f} قطعة"
+                        txt_quantity.value = "1"
+                    else:
+                        lbl_available.value = ""
+                finally:
+                    db.close()
+            else:
+                lbl_available.value = ""
+            page.update()
+
+        def set_all(e):
+            if selected_item["id"]:
+                db = SessionLocal()
+                try:
+                    inv = db.query(InventoryItem).filter(InventoryItem.id == int(selected_item["id"])).first()
+                    if inv:
+                        active_status_ids = [s.id for s in statuses if s.status in ["متاح", "محجوز", "مؤجر"]]
+                        rented_count = db.query(RentalItem).filter(
+                            RentalItem.item_id == inv.id,
+                            RentalItem.status_id.in_(active_status_ids)
+                        ).count() if active_status_ids else 0
+                        available = int(max(0.0, float(inv.quantity or 0) - float(rented_count)))
+                        txt_quantity.value = str(available)
+                finally:
+                    db.close()
+            page.update()
 
         def save(e):
             if not selected_item["id"]:
                 lbl_err.value = "⚠ اختر صنفاً من المخزون"; page.update(); return
+            try:
+                qty_to_add = int(txt_quantity.value.strip())
+                if qty_to_add <= 0:
+                    lbl_err.value = "⚠ العدد يجب أن يكون أكبر من صفر"; page.update(); return
+            except ValueError:
+                lbl_err.value = "⚠ أدخل رقماً صحيحاً للعدد"; page.update(); return
+
             db = SessionLocal()
             try:
                 inv_id = int(selected_item["id"])
                 inv = db.query(InventoryItem).filter(InventoryItem.id == inv_id).with_for_update().first()
-                if not inv or float(inv.quantity or 0) <= 0:
-                    lbl_err.value = "⚠ هذا الصنف غير متوفر"; page.update(); db.rollback(); return
-                existing = db.query(RentalItem).filter(RentalItem.item_id == inv_id).first()
-                if existing:
-                    lbl_err.value = f"⚠ مضاف بالفعل (UID: {existing.uid})"; page.update(); db.rollback(); return
-                new_item = RentalItem(item_id=inv_id,
-                                      status_id=int(dd_status.value) if dd_status.value else None,
-                                      rental_count=0, profit=0)
-                db.add(new_item)
+                if not inv:
+                    lbl_err.value = "⚠ الصنف غير موجود"; page.update(); db.rollback(); return
+
+                active_status_ids = [s.id for s in statuses if s.status in ["متاح", "محجوز", "مؤجر"]]
+                rented_count = db.query(RentalItem).filter(
+                    RentalItem.item_id == inv.id,
+                    RentalItem.status_id.in_(active_status_ids)
+                ).count() if active_status_ids else 0
+
+                available = max(0.0, float(inv.quantity or 0) - float(rented_count))
+                if qty_to_add > available:
+                    lbl_err.value = f"⚠ لا يمكن إضافة {qty_to_add} قطعة، متاح فقط {available:.0f}"; page.update(); db.rollback(); return
+
+                added_items = []
+                for _ in range(qty_to_add):
+                    new_item = RentalItem(item_id=inv_id,
+                                          status_id=int(dd_status.value) if dd_status.value else None,
+                                          rental_count=0, profit=0)
+                    db.add(new_item)
+                    added_items.append(new_item)
+
                 inv.is_rental = True
-                db.commit(); db.refresh(new_item)
-                uid = new_item.uid; item_name = inv.name
+                db.commit()
+
+                # refresh للحصول على UIDs
+                for item in added_items:
+                    db.refresh(item)
+
+                first_uid = added_items[0].uid if added_items else ""
+                item_name = inv.name
+
             except Exception as ex:
                 lbl_err.value = f"خطأ: {str(ex)}"; page.update(); db.rollback(); return
             finally:
                 db.close()
+
             dlg.open = False; on_refresh()
-            show_qr_dialog({"uid": uid, "item_name": item_name,
-                            "times_rented": 0, "total_revenue": 0})
+
+            if qty_to_add == 1:
+                show_qr_dialog({"uid": first_uid, "item_name": item_name,
+                                "times_rented": 0, "total_revenue": 0})
+            else:
+                # إشعار بإضافة متعددة
+                snack = ft.SnackBar(content=ft.Text(f"✅ تم إضافة {qty_to_add} قطعة من '{item_name}'",
+                                                    color="white"),
+                                    bgcolor=C.COLOR_SUCCESS, duration=3000)
+                page.overlay.append(snack); snack.open = True; page.update()
 
         def cancel(e):
             dlg.open = False; page.update()
 
         dlg.bgcolor = C.BG_CARD
-        dlg.title   = ft.Text("➕ إضافة بدلة إيجار جديدة", weight="bold",
+        dlg.title   = ft.Text("➕ إضافة بدل للإيجار", weight="bold",
                                color=C.TEXT_PRIMARY, font_family=C.FONT_BOLD)
         dlg.content = ft.Container(width=420, padding=10,
             content=ft.Column([
                 ft.Container(
                     content=ft.Row([ft.Icon(ft.Icons.INFO_OUTLINE, color=C.COLOR_INFO, size=16),
-                                    ft.Text("سيتم توليد كود UID فريد تلقائياً",
+                                    ft.Text("سيتم توليد كود UID فريد لكل قطعة تلقائياً",
                                             size=C.TEXT_SM, color=C.TEXT_SECONDARY)], spacing=8),
                     bgcolor=ft.Colors.with_opacity(0.1, C.COLOR_INFO),
                     border_radius=C.RADIUS_SM, padding=10,
                 ),
                 search_inv,
                 ft.Container(content=results_col, height=160),
-                lbl_selected, dd_status, lbl_err,
+                lbl_selected,
+                lbl_available,
+                ft.Row([
+                    txt_quantity,
+                    ft.FilledButton("إضافة الكل", icon=ft.Icons.ADD, on_click=set_all,
+                                    style=ft.ButtonStyle(bgcolor=C.COLOR_INFO, color="white")),
+                ], spacing=8),
+                dd_status, lbl_err,
             ], spacing=10),
         )
         dlg.actions = [
-            ft.FilledButton("حفظ وعرض QR", icon=ft.Icons.QR_CODE_2, on_click=save,
+            ft.FilledButton("حفظ وإضافة", icon=ft.Icons.SAVE, on_click=save,
                             style=ft.ButtonStyle(bgcolor=C.ACCENT, color=C.BG_MAIN)),
             ft.TextButton("إلغاء", on_click=cancel,
                           style=ft.ButtonStyle(color=C.TEXT_SECONDARY)),
@@ -639,11 +767,23 @@ def RentalItemsView(page: ft.Page, current_user: dict):
             if not txt_price.value.strip():
                 lbl_err.value = "⚠ قيمة الإيجار مطلوبة"; page.update(); return
 
+            # التحقق من صيغة التاريخ
+            from datetime import datetime
+            from decimal import Decimal
+            
+            rental_date_str = txt_rental.value.strip()
+            return_date_str = txt_return.value.strip()
+            
+            try:
+                rental_date = datetime.strptime(rental_date_str, "%Y-%m-%d").date()
+                return_date = datetime.strptime(return_date_str, "%Y-%m-%d").date()
+            except ValueError as ve:
+                lbl_err.value = f"⚠ صيغة التاريخ غير صحيحة (يجب أن يكون: YYYY-MM-DD)\nمثال: 2026-03-28"
+                page.update()
+                return
+
             db = SessionLocal()
             try:
-                from datetime import datetime
-                from decimal import Decimal
-
                 cust_id = customer_id_state["id"]
                 if not cust_id:
                     name = txt_cname.value.strip(); phone = txt_phone.value.strip()
@@ -656,8 +796,8 @@ def RentalItemsView(page: ft.Page, current_user: dict):
                 order = RentalOrder(
                     customer_id    = cust_id,
                     rental_item_id = rent_item_id,
-                    rental_date    = datetime.strptime(txt_rental.value.strip(), "%Y-%m-%d").date(),
-                    return_date    = datetime.strptime(txt_return.value.strip(), "%Y-%m-%d").date(),
+                    rental_date    = rental_date,
+                    return_date    = return_date,
                     size_id        = int(dd_size.value)       if dd_size.value       else None,
                     color_id       = int(dd_color.value)      if dd_color.value      else None,
                     pants_size     = txt_pants.value.strip()  or None,
@@ -674,11 +814,48 @@ def RentalItemsView(page: ft.Page, current_user: dict):
                     ri.rental_count = (ri.rental_count or 0) + 1
                 db.commit()
 
-            except ValueError:
-                lbl_err.value = "⚠ تنسيق التاريخ غير صحيح (YYYY-MM-DD)"
-                page.update(); db.rollback(); return
+                # إنشاء الفاتورة
+                from utils.pdf_generator import generate_rental_invoice
+                import os
+
+                # احصل على أسماء المقاس واللون من القوائم
+                size_name = ""
+                color_name = ""
+                if dd_size.value:
+                    size_obj = db.query(Size).filter(Size.id == int(dd_size.value)).first()
+                    size_name = size_obj.name if size_obj else ""
+                if dd_color.value:
+                    color_obj = db.query(Color).filter(Color.id == int(dd_color.value)).first()
+                    color_name = color_obj.name if color_obj else ""
+
+                order_data = {
+                    "customer_name": txt_cname.value or "—",
+                    "customer_phone": txt_phone.value,
+                    "item_name": item["item_name"],
+                    "uid": item["uid"],
+                    "size": size_name,
+                    "color": color_name,
+                    "pants_size": txt_pants.value,
+                    "rental_date": txt_rental.value,
+                    "return_date": txt_return.value,
+                    "total_price": float(order.total_price),
+                    "deposit_amount": float(order.deposit_amount),
+                    "penalty": 0.0,
+                    "notes": txt_notes.value,
+                }
+
+                output_path = f"rental_invoice_{order.id}.pdf"
+                try:
+                    generate_rental_invoice(order_data, output_path)
+                    # افتح الفاتورة إذا تم إنشاؤها بنجاح
+                    if os.path.exists(output_path):
+                        page.launch_url(f"file://{os.path.abspath(output_path)}")
+                except Exception as pdf_err:
+                    print(f"PDF generation warning: {pdf_err}")
+                    # لا نرجع خطأ - الفاتورة ليست حرجة
+
             except Exception as ex:
-                lbl_err.value = f"خطأ: {str(ex)}"; page.update(); db.rollback(); return
+                lbl_err.value = f"❌ خطأ: {str(ex)}"; page.update(); db.rollback(); return
             finally:
                 db.close()
 
@@ -812,6 +989,8 @@ def RentalItemsView(page: ft.Page, current_user: dict):
                 if ri:
                     ri.status_id = int(dd_new_status.value) if dd_new_status.value else ri.status_id
                     ri.profit    = (ri.profit or Decimal("0")) + Decimal(str(order_info.get("total", 0)))
+
+                # 3. لا نحتاج لتحديث الكمية عند الاسترجاع لأننا لم نقللها عند الإيجار
 
                 db.commit()
             except Exception as ex:

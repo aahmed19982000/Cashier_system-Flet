@@ -2,7 +2,7 @@ import flet as ft
 from database.connection import SessionLocal
 from database.models import (
     Order, OrderItem, RentalOrder, InventoryItem,
-    Supplier, SupplyLog, Customer
+    Supplier, SupplyLog, Customer, Expenses
 )
 import constants as C
 from sqlalchemy import func, and_
@@ -107,6 +107,22 @@ def ReportsView(page: ft.Page, current_user: dict):
                     "total":    float(r.total_price or 0),
                     "color":    C.COLOR_INFO,
                 })
+
+            expenses = db.query(Expenses).filter(
+                Expenses.date >= start,
+                Expenses.date <= end,
+            ).order_by(Expenses.date.desc()).limit(10).all()
+
+            for e in expenses:
+                result.append({
+                    "id":       e.id,
+                    "type":     "مصروف",
+                    "date":     e.date.strftime("%Y-%m-%d"),
+                    "customer": "—",
+                    "total":    float(e.amount or 0),
+                    "color":    C.COLOR_ERROR,
+                })
+
             result.sort(key=lambda x: x["date"], reverse=True)
             return result[:15]
         finally:
@@ -173,6 +189,25 @@ def ReportsView(page: ft.Page, current_user: dict):
         finally:
             db.close()
 
+    def load_expenses_stats():
+        db = SessionLocal()
+        try:
+            start, end = get_date_range()
+            total = db.query(func.sum(Expenses.amount)).filter(
+                Expenses.date >= start,
+                Expenses.date <= end,
+            ).scalar() or 0
+            count = db.query(Expenses).filter(
+                Expenses.date >= start,
+                Expenses.date <= end,
+            ).count()
+            return {
+                "total": float(total),
+                "count": count,
+            }
+        finally:
+            db.close()
+
     def load_supplier_debts():
         db = SessionLocal()
         try:
@@ -231,6 +266,7 @@ def ReportsView(page: ft.Page, current_user: dict):
         sellers  = load_best_sellers()
         low      = load_low_stock()
         rentals  = load_rental_stats()
+        expenses = load_expenses_stats()
         debts    = load_supplier_debts()
         start, end = get_date_range()
 
@@ -408,6 +444,12 @@ def ReportsView(page: ft.Page, current_user: dict):
                 stat_card("إيرادات الإيجار",
                           f"{rentals['revenue']:,.2f} {C.CURRENCY}",
                           ft.Icons.ATTACH_MONEY,    C.COLOR_SUCCESS),
+                stat_card("مصروفات", 
+                          f"{expenses['total']:,.2f} {C.CURRENCY}",
+                          ft.Icons.MONEY_OFF,       C.COLOR_ERROR),
+                stat_card("صافى الربح",
+                          f"{(stats['grand_total'] - expenses['total']):,.2f} {C.CURRENCY}",
+                          ft.Icons.AUTORENEW,       C.COLOR_SUCCESS),
                 stat_card("التأمينات المحصلة",
                           f"{rentals['deposits']:,.2f} {C.CURRENCY}",
                           ft.Icons.SECURITY,         C.COLOR_WARNING),

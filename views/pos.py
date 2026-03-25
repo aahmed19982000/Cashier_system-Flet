@@ -3,6 +3,7 @@ from database.connection import SessionLocal
 from database.models import InventoryItem, Customer, Order, OrderItem, Category, RentalItem, RentalOrder, Rental_status_choices
 import constants as C
 from decimal import Decimal
+from services.inventory_tracking_service import InventoryTracker
 
 def _clean(val, default=0.0):
     try:
@@ -24,10 +25,23 @@ def PosView(page: ft.Page, current_user: dict):
             if category_id:
                 q = q.filter(InventoryItem.category_id == category_id)
             items = q.order_by(InventoryItem.name).all()
-            return [{"id": i.id, "name": i.name,
-                     "price": float(i.unit_cost or 0),
-                     "qty": float(i.quantity or 0),
-                     "category_id": i.category_id} for i in items]
+            
+            products = []
+            for i in items:
+                breakdown = InventoryTracker.get_quantity_breakdown(i.id, db)
+                # اعرض العنصر فقط إذا كان متاحاً للبيع (لا يكون محجوزاً كاملاً للإيجار)
+                if breakdown and breakdown["available_for_sale"] > 0:
+                    products.append({
+                        "id": i.id,
+                        "name": i.name,
+                        "price": float(i.unit_cost or 0),
+                        "qty": breakdown["available_for_sale"],  # الكمية المتاحة للبيع فقط
+                        "total_qty": float(i.quantity or 0),  # الكمية الكلية
+                        "reserved_for_rental": breakdown["reserved_for_rental"],
+                        "category_id": i.category_id,
+                        "is_rental_item": breakdown["is_rental_item"],
+                    })
+            return products
         finally:
             db.close()
 
@@ -82,6 +96,13 @@ def PosView(page: ft.Page, current_user: dict):
 
     # ========== السلة ==========
     def add_to_cart(product):
+        # تحذير إذا كان العنصر مؤجراً
+        if product.get("reserved_for_rental", 0) > 0:
+            show_snack(
+                f"⚠️ {int(product['reserved_for_rental'])} وحدات محجوزة للإيجار",
+                C.COLOR_WARNING
+            )
+        
         for item in cart:
             if item["id"] == product["id"]:
                 if item["qty"] < product["qty"]:
@@ -184,6 +205,12 @@ def PosView(page: ft.Page, current_user: dict):
     def build_product_card(product):
         in_cart = any(i["id"] == product["id"] for i in cart)
         cart_qty = next((i["qty"] for i in cart if i["id"] == product["id"]), 0)
+        
+        # عرض معلومات الحجز إذا كانت موجودة
+        reserved_text = ""
+        if product.get("reserved_for_rental", 0) > 0:
+            reserved_text = f"\n🔒 {int(product['reserved_for_rental'])} محجوز"
+        
         return ft.Container(
             content=ft.Column([
                 ft.Container(
@@ -200,9 +227,9 @@ def PosView(page: ft.Page, current_user: dict):
                 ft.Text(f"{product['price']:.2f} {C.CURRENCY}",
                         size=C.TEXT_MD, color=C.ACCENT, weight="bold",
                         text_align=ft.TextAlign.CENTER),
-                ft.Text(f"{'✓ '+str(int(cart_qty))+' في السلة' if in_cart else 'متبقي: '+str(int(product['qty']))}",
+                ft.Text(f"{'✓ '+str(int(cart_qty))+' في السلة' if in_cart else 'متبقي: '+str(int(product['qty']))}{reserved_text}",
                         size=C.TEXT_XS,
-                        color=C.COLOR_SUCCESS if in_cart else C.TEXT_HINT,
+                        color=C.COLOR_SUCCESS if in_cart else (C.COLOR_WARNING if product.get("reserved_for_rental", 0) > 0 else C.TEXT_HINT),
                         text_align=ft.TextAlign.CENTER),
             ], horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                alignment=ft.MainAxisAlignment.CENTER, spacing=4),
@@ -215,6 +242,7 @@ def PosView(page: ft.Page, current_user: dict):
     def build_product_list_row(product):
         in_cart  = any(i["id"] == product["id"] for i in cart)
         cart_qty = next((i["qty"] for i in cart if i["id"] == product["id"]), 0)
+        reserved = product.get("reserved_for_rental", 0)
         return ft.Container(
             content=ft.Row([
                 ft.Icon(ft.Icons.CHECKROOM,
@@ -222,7 +250,8 @@ def PosView(page: ft.Page, current_user: dict):
                 ft.Column([
                     ft.Text(product["name"], size=C.TEXT_SM, weight="bold",
                             color=C.TEXT_PRIMARY, overflow=ft.TextOverflow.ELLIPSIS),
-                    ft.Text(f"متبقي: {int(product['qty'])}",
+                    ft.Text(f"متبقي: {int(product['qty'])}" + 
+                            (f" | 🔒 {int(reserved)} محجوز" if reserved > 0 else ""),
                             size=C.TEXT_XS, color=C.TEXT_HINT),
                 ], expand=True, spacing=2),
                 ft.Text(f"{product['price']:.2f} {C.CURRENCY}",
@@ -458,6 +487,26 @@ def PosView(page: ft.Page, current_user: dict):
         def confirm_sale(e):
             db = SessionLocal()
             try:
+                # التحقق من العناصر قبل البيع
+                for item in cart:
+                    inv = db.query(InventoryItem).filter(
+                        InventoryItem.id == item["id"]
+                    ).first()
+                    
+                    if not inv:
+                        lbl_err.value = f"❌ المنتج غير موجود: {item['name']}"
+                        page.update(); return
+                    
+                    # التحقق من الكمية المتاحة
+                    breakdown = InventoryTracker.get_quantity_breakdown(item["id"], db)
+                    if not breakdown or breakdown["available_for_sale"] < item["qty"]:
+                        lbl_err.value = (
+                            f"❌ الكمية غير متاحة: {item['name']}\n"
+                            f"متاح للبيع: {breakdown['available_for_sale']:.0f}"
+                        )
+                        page.update(); db.rollback(); return
+
+                # إنشاء الفاتورة
                 order = Order(
                     user_id=current_user["id"], customer_id=customer_state["id"],
                     payment_method=dd_payment.value,
@@ -469,6 +518,7 @@ def PosView(page: ft.Page, current_user: dict):
                     inv = db.query(InventoryItem).filter(
                         InventoryItem.id == item["id"]
                     ).with_for_update().first()
+                    
                     if not inv or float(inv.quantity) < item["qty"]:
                         lbl_err.value = f"⚠ كمية غير كافية: {item['name']}"
                         page.update(); db.rollback(); return
@@ -479,6 +529,41 @@ def PosView(page: ft.Page, current_user: dict):
                         price=Decimal(str(item["price"])),
                         quantity=Decimal(str(item["qty"])),
                     ))
+
+                    # تغيير حالة RentalItems إلى "مباع" بدلاً من الحذف
+                    available_rental_status = db.query(Rental_status_choices).filter(
+                        Rental_status_choices.status == "متاح"
+                    ).first()
+                    sold_status = db.query(Rental_status_choices).filter(
+                        Rental_status_choices.status == "مباع"
+                    ).first()
+                    if not sold_status:
+                        sold_status = Rental_status_choices(status="مباع")
+                        db.add(sold_status)
+                        db.flush()
+
+                    if available_rental_status and sold_status:
+                        rental_items_to_sell = db.query(RentalItem).filter(
+                            RentalItem.item_id == item["id"],
+                            RentalItem.status_id == available_rental_status.id
+                        ).limit(int(item["qty"]))
+
+                        sold_count = 0
+                        for ri in rental_items_to_sell:
+                            ri.status_id = sold_status.id
+                            sold_count += 1
+
+                        # إذا لم تكن الكمية المتاحة في RentalItem كافية، نبيع من المحجوز/مؤجر للأمان
+                        if sold_count < int(item["qty"]):
+                            extra_needed = int(item["qty"]) - sold_count
+                            reserved_status_ids = [s.id for s in db.query(Rental_status_choices).filter(
+                                Rental_status_choices.status.in_(["محجوز", "مؤجر"]) ).all()]
+                            rental_items_to_sell = db.query(RentalItem).filter(
+                                RentalItem.item_id == item["id"],
+                                RentalItem.status_id.in_(reserved_status_ids)
+                            ).limit(extra_needed)
+                            for ri in rental_items_to_sell:
+                                ri.status_id = sold_status.id
                 db.commit()
                 saved_order["id"] = order.id
 
@@ -703,6 +788,183 @@ def PosView(page: ft.Page, current_user: dict):
         page.overlay.append(print_dlg)
         page.update()
 
+    # ========== إرجاع الطلب ==========
+    def open_return_dialog():
+        txt_order_id = ft.TextField(
+            label="رقم الطلب", prefix_icon=ft.Icons.RECEIPT,
+            border_radius=C.RADIUS_SM, bgcolor=C.BG_INPUT, color=C.TEXT_PRIMARY,
+            label_style=ft.TextStyle(color=C.TEXT_SECONDARY),
+            border_color=C.BORDER_COLOR, focused_border_color=C.PRIMARY,
+            keyboard_type=ft.KeyboardType.NUMBER,
+        )
+        lbl_result = ft.Text("", size=C.TEXT_SM)
+        order_details = ft.Column(spacing=6, visible=False)
+        lbl_err = ft.Text("", color=C.COLOR_ERROR, size=C.TEXT_SM)
+
+        def do_search(e):
+            order_id = txt_order_id.value.strip()
+            if not order_id.isdigit():
+                lbl_result.value = "❌ رقم الطلب غير صحيح"
+                lbl_result.color = C.COLOR_ERROR
+                order_details.visible = False
+                page.update()
+                return
+
+            db = SessionLocal()
+            try:
+                from sqlalchemy.orm import joinedload
+                order = db.query(Order).options(
+                    joinedload(Order.items).joinedload(OrderItem.product)
+                ).filter(Order.id == int(order_id)).first()
+
+                if not order:
+                    lbl_result.value = "❌ الطلب غير موجود"
+                    lbl_result.color = C.COLOR_ERROR
+                    order_details.visible = False
+                else:
+                    customer_name = "عميل نقدي"
+                    if order.customer_id:
+                        c = db.query(Customer).filter(Customer.id == order.customer_id).first()
+                        if c:
+                            customer_name = c.name
+
+                    items_data = [{
+                        "id": oi.product_id,
+                        "name": oi.product.name if oi.product else "—",
+                        "qty": float(oi.quantity),
+                        "price": float(oi.price),
+                        "subtotal": float(oi.quantity) * float(oi.price),
+                    } for oi in order.items]
+
+                    total = float(order.total_price)
+                    order_date = order.created_at.strftime("%Y-%m-%d %I:%M %p") if order.created_at else "—"
+                    payment = {"cash": "نقدي", "card": "بطاقة", "transfer": "تحويل"}.get(order.payment_method, "نقدي")
+
+                    order_details.controls.clear()
+                    order_details.controls.append(
+                        ft.Container(
+                            content=ft.Column([
+                                ft.Row([
+                                    ft.Text(f"طلب رقم: #{order_id}", size=C.TEXT_SM, color=C.ACCENT, weight="bold"),
+                                    ft.Container(expand=True),
+                                    ft.Text(order_date, size=C.TEXT_XS, color=C.TEXT_HINT),
+                                ]),
+                                ft.Row([
+                                    ft.Text("العميل:", size=C.TEXT_SM, color=C.TEXT_SECONDARY),
+                                    ft.Text(customer_name, size=C.TEXT_SM, color=C.TEXT_PRIMARY, weight="bold"),
+                                ], spacing=8),
+                                ft.Row([
+                                    ft.Text("الدفع:", size=C.TEXT_SM, color=C.TEXT_SECONDARY),
+                                    ft.Text(payment, size=C.TEXT_SM, color=C.COLOR_SUCCESS, weight="bold"),
+                                ], spacing=8),
+                                ft.Divider(color=C.DIVIDER_COLOR),
+                                ft.Container(
+                                    content=ft.Column([
+                                        ft.Row([
+                                            ft.Text("الصنف", expand=True, weight="bold", color=C.TEXT_SECONDARY, size=C.TEXT_SM),
+                                            ft.Text("الكمية", width=50, weight="bold", color=C.TEXT_SECONDARY, size=C.TEXT_SM, text_align=ft.TextAlign.CENTER),
+                                            ft.Text("السعر", width=60, weight="bold", color=C.TEXT_SECONDARY, size=C.TEXT_SM, text_align=ft.TextAlign.CENTER),
+                                            ft.Text("الإجمالي", width=70, weight="bold", color=C.TEXT_SECONDARY, size=C.TEXT_SM, text_align=ft.TextAlign.LEFT),
+                                        ]),
+                                        ft.Divider(height=4, color=C.DIVIDER_COLOR),
+                                    ] + [
+                                        ft.Row([
+                                            ft.Text(i["name"], expand=True, size=C.TEXT_SM, color=C.TEXT_PRIMARY, overflow=ft.TextOverflow.ELLIPSIS),
+                                            ft.Text(str(int(i["qty"])), width=50, size=C.TEXT_SM, color=C.TEXT_PRIMARY, text_align=ft.TextAlign.CENTER),
+                                            ft.Text(f"{i['price']:.2f}", width=60, size=C.TEXT_SM, color=C.TEXT_PRIMARY, text_align=ft.TextAlign.CENTER),
+                                            ft.Text(f"{i['subtotal']:.2f}", width=70, size=C.TEXT_SM, color=C.ACCENT, weight="bold", text_align=ft.TextAlign.LEFT),
+                                        ]) for i in items_data
+                                    ], spacing=6),
+                                    bgcolor=C.BG_MAIN, border_radius=C.RADIUS_SM, padding=10, border=ft.border.all(1, C.BORDER_COLOR),
+                                ),
+                                ft.Row([
+                                    ft.Text("الإجمالي:", color=C.TEXT_PRIMARY, weight="bold", size=C.TEXT_LG),
+                                    ft.Text(f"{total:.2f} {C.CURRENCY}", color=C.ACCENT, weight="bold", size=C.TEXT_LG),
+                                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+                            ], spacing=6),
+                            bgcolor=C.BG_CARD, border_radius=C.RADIUS_SM, padding=10,
+                        )
+                    )
+                    lbl_result.value = "✅ تم العثور على الطلب"
+                    lbl_result.color = C.COLOR_SUCCESS
+                    order_details.visible = True
+                    # حفظ البيانات للإرجاع
+                    return_dlg.data = {"order": order, "items": items_data}
+
+            finally:
+                db.close()
+            page.update()
+
+        def confirm_return(e):
+            if not hasattr(return_dlg, 'data') or not return_dlg.data:
+                lbl_err.value = "❌ لا توجد بيانات طلب للإرجاع"
+                page.update()
+                return
+
+            order = return_dlg.data["order"]
+            items = return_dlg.data["items"]
+
+            db = SessionLocal()
+            try:
+                # إرجاع الكميات إلى المخزون
+                for item in items:
+                    inv = db.query(InventoryItem).filter(InventoryItem.id == item["id"]).with_for_update().first()
+                    if inv:
+                        inv.quantity += Decimal(str(item["qty"]))
+
+                    # إعادة RentalItems المباعة إلى "متاح"
+                    sold_status = db.query(Rental_status_choices).filter(Rental_status_choices.status == "مباع").first()
+                    available_status = db.query(Rental_status_choices).filter(Rental_status_choices.status == "متاح").first()
+                    if sold_status and available_status:
+                        rental_items_to_return = db.query(RentalItem).filter(
+                            RentalItem.item_id == item["id"],
+                            RentalItem.status_id == sold_status.id
+                        ).limit(int(item["qty"]))
+                        for ri in rental_items_to_return:
+                            ri.status_id = available_status.id
+
+                # ربما تحديث حالة الطلب إلى "مرجوع" إذا كان هناك حقل لذلك، لكن افترض عدم وجود
+                db.commit()
+
+            except Exception as ex:
+                lbl_err.value = f"خطأ: {str(ex)}"
+                page.update()
+                db.rollback()
+                return
+            finally:
+                db.close()
+
+            return_dlg.open = False
+            refresh_products()
+            show_snack(f"✅ تم إرجاع الطلب #{order.id}", C.COLOR_SUCCESS)
+
+        return_dlg = ft.AlertDialog(
+            modal=True, bgcolor=C.BG_CARD,
+            title=ft.Text("🔄 إرجاع طلب", weight="bold", color=C.TEXT_PRIMARY),
+            content=ft.Container(width=500, padding=10,
+                content=ft.Column([
+                    ft.Row([
+                        ft.Container(txt_order_id, expand=True),
+                        ft.FilledButton("بحث", icon=ft.Icons.SEARCH,
+                                        style=ft.ButtonStyle(bgcolor=C.ACCENT, color=C.BG_MAIN),
+                                        on_click=do_search),
+                    ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    lbl_result,
+                    order_details,
+                    lbl_err,
+                ], spacing=10, scroll=ft.ScrollMode.AUTO)),
+            actions=[
+                ft.FilledButton("✅ تأكيد الإرجاع", on_click=confirm_return,
+                                style=ft.ButtonStyle(bgcolor=C.COLOR_SUCCESS, color="white")),
+                ft.TextButton("إلغاء",
+                              on_click=lambda e: setattr(return_dlg, "open", False) or page.update(),
+                              style=ft.ButtonStyle(color=C.TEXT_SECONDARY)),
+            ],
+        )
+        return_dlg.open = True
+        page.overlay.append(return_dlg)
+        page.update()
+
     # ========== Snackbar ==========
     def show_snack(msg, color=C.COLOR_INFO):
         snack = ft.SnackBar(
@@ -809,6 +1071,15 @@ def PosView(page: ft.Page, current_user: dict):
                             "💳 إتمام البيع",
                             on_click=lambda e: open_checkout_dialog(),
                             style=ft.ButtonStyle(bgcolor=C.ACCENT, color=C.BG_MAIN),
+                            width=float("inf"),
+                        ),
+                        ft.OutlinedButton(
+                            "🔄 إرجاع طلب",
+                            icon=ft.Icons.UNDO,
+                            style=ft.ButtonStyle(
+                                color=C.COLOR_INFO,
+                                side=ft.BorderSide(1, C.COLOR_INFO)),
+                            on_click=lambda e: open_return_dialog(),
                             width=float("inf"),
                         ),
                     ], spacing=6),

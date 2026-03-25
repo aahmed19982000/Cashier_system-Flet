@@ -17,7 +17,8 @@ class InventoryTracker:
         - الكمية الكلية
         - الكمية المحجوزة للإيجار
         - الكمية المباعة
-        - الكمية المتاحة
+        - الكمية المتاحة للبيع
+        - الكمية المتاحة للإيجار
         """
         should_close = False
         if db is None:
@@ -37,11 +38,11 @@ class InventoryTracker:
             # الكميات المباعة (من OrderItem)
             sold_qty = InventoryTracker._get_sold_quantity(item_id, db)
             
-            # الكمية المتاحة للبيع
+            # الكمية المتاحة للبيع = المخزون الكلي - المحجوز للمستأجرين
             available_for_sale = max(0, total_qty - reserved_for_rental)
             
-            # الكمية المتاحة للإيجار
-            available_for_rental = max(0, total_qty - sold_qty)
+            # الكمية المتاحة للإيجار تعتمد على RentalItem بحالة متاح
+            available_for_rental = InventoryTracker._get_available_for_rental(item_id, db)
             
             return {
                 "total": total_qty,
@@ -66,14 +67,30 @@ class InventoryTracker:
             
             active_status_ids = [s.id for s in active_statuses]
             
-            reserved = db.query(OrderItem).join(
-                RentalOrder, OrderItem.rental_order_id == RentalOrder.id
-            ).filter(
-                OrderItem.product_id == item_id,
-                RentalOrder.status_id.in_(active_status_ids)
+            reserved = db.query(RentalItem).filter(
+                RentalItem.item_id == item_id,
+                RentalItem.status_id.in_(active_status_ids)
             ).count()
             
             return float(reserved)
+        except:
+            return 0.0
+
+    @staticmethod
+    def _get_available_for_rental(item_id: int, db) -> float:
+        """احسب عدد بدلات الإيجار المتاحة للحجز أو التأجير"""
+        try:
+            available_status = db.query(Rental_status_choices).filter(
+                Rental_status_choices.status == "متاح"
+            ).first()
+            if not available_status:
+                return 0.0
+
+            available_count = db.query(RentalItem).filter(
+                RentalItem.item_id == item_id,
+                RentalItem.status_id == available_status.id
+            ).count()
+            return float(available_count)
         except:
             return 0.0
     
@@ -138,6 +155,10 @@ class InventoryTracker:
             # تحقق فقط من is_rental flag
             if not item.is_rental:
                 return False, "❌ هذا المنتج ليس مخصص للإيجار"
+
+            available_for_rental = InventoryTracker._get_available_for_rental(item_id, db)
+            if available_for_rental <= 0:
+                return False, "❌ لا توجد وحدات متاحة للإيجار حالياً"
             
             return True, "✅ يمكن التأجير"
         finally:

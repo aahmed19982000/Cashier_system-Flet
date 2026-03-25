@@ -46,7 +46,7 @@ def seed():
 
         # ========== حالات الإيجار ==========
         if db.query(Rental_status_choices).count() == 0:
-            rental_statuses = ["متاح", "محجوز", "مؤجر", "تم الاستلام", "متأخر", "تالف"]
+            rental_statuses = ["متاح", "محجوز", "مؤجر", "تم الاستلام", "متأخر", "تالف", "مباع"]
             for s in rental_statuses:
                 db.add(Rental_status_choices(status=s))
             print("✅ تم إضافة حالات الإيجار")

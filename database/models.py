@@ -160,3 +160,10 @@ class OrderItem(Base):
     order = relationship("Order", back_populates="items")
     product = relationship("InventoryItem")
     rental_order = relationship("RentalOrder")
+
+class Expenses(Base):
+    __tablename__ = "expenses"
+    id = Column(Integer, primary_key=True)
+    description = Column(String(200), nullable=False)
+    amount = Column(Numeric(10, 2), default=0.0)
+    date = Column(Date, default=datetime.utcnow)

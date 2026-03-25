@@ -7,17 +7,17 @@ ROLES = {
     "admin": {
         "label": "مدير النظام",
         "color": ft.Colors.RED_600,
-        "permissions": ["dashboard", "inventory", "suppliers", "customers", "pos", "rentals", "reports", "users" , "rental_items"],
+        "permissions": ["dashboard", "inventory", "suppliers", "customers", "pos", "rentals", "reports", "users" , "rental_items", "expenses"],
     },
     "manager": {
         "label": "مدير",
         "color": ft.Colors.ORANGE_600,
-        "permissions": ["dashboard", "inventory", "suppliers", "customers", "pos", "rentals", "reports"],
+        "permissions": ["dashboard", "inventory", "suppliers", "customers", "pos", "rentals", "reports", "expenses"],
     },
     "staff": {
         "label": "موظف",
         "color": ft.Colors.BLUE_600,
-        "permissions": ["dashboard", "inventory", "pos"],
+        "permissions": ["dashboard", "inventory", "pos", "expenses"],
     },
     "viewer": {
         "label": "مشاهد فقط",
@@ -33,6 +33,7 @@ PERMISSIONS_LABELS = {
     "customers":  ("العملاء",       ft.Icons.PEOPLE),
     "pos":        ("نقطة البيع",    ft.Icons.POINT_OF_SALE),
     "rentals":    ("الإيجار",       ft.Icons.CHAIR),
+    "expenses":   ("المصروفات",     ft.Icons.RECEIPT_LONG),
     "reports":    ("التقارير",      ft.Icons.BAR_CHART),
     "users":      ("إدارة المستخدمين", ft.Icons.MANAGE_ACCOUNTS),
 }

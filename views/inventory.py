@@ -1,6 +1,7 @@
 import flet as ft
 from database.connection import SessionLocal
 from database.models import InventoryItem, Supplier, Category, Size, Color, SupplyLog
+from decimal import Decimal
 import constants as C
 
 def _clean(val, default=0.0):
@@ -117,6 +118,9 @@ def InventoryView(page: ft.Page, current_user: dict):
                     visible=is_low,
                 ),
                 ft.Row([
+                    ft.IconButton(ft.Icons.ADD, icon_color=C.COLOR_SUCCESS,
+                                  tooltip="إضافة كمية",
+                                  on_click=lambda e, i=item: open_stock_add_dialog(i, on_refresh)),
                     ft.IconButton(ft.Icons.EDIT_OUTLINED, icon_color=C.COLOR_INFO,
                                   tooltip="تعديل",
                                   on_click=lambda e, i=item: open_item_dialog(i, on_refresh)),
@@ -129,6 +133,184 @@ def InventoryView(page: ft.Page, current_user: dict):
             border=ft.border.all(1, C.BORDER_COLOR),
             border_radius=C.RADIUS_MD, bgcolor=C.BG_CARD,
         )
+
+    def open_stock_add_dialog(item, on_refresh):
+        suppliers = load_ref(Supplier)
+        supplier_options = [ft.dropdown.Option("new", "مورد جديد")] + [
+            ft.dropdown.Option(str(s.id), s.name) for s in suppliers
+        ]
+
+        dd_supplier = ft.Dropdown(
+            label="المورد", value=str(suppliers[0].id) if suppliers else "new",
+            options=supplier_options,
+            border_radius=C.RADIUS_SM, bgcolor=C.BG_INPUT, color=C.TEXT_PRIMARY,
+            label_style=ft.TextStyle(color=C.TEXT_SECONDARY),
+            border_color=C.BORDER_COLOR, focused_border_color=C.PRIMARY,
+        )
+        txt_supplier_name = ft.TextField(
+            label="اسم المورد", value="",
+            border_radius=C.RADIUS_SM, bgcolor=C.BG_INPUT, color=C.TEXT_PRIMARY,
+            label_style=ft.TextStyle(color=C.TEXT_SECONDARY),
+            border_color=C.BORDER_COLOR, focused_border_color=C.PRIMARY,
+        )
+        txt_supplier_phone = ft.TextField(
+            label="هاتف المورد", value="",
+            border_radius=C.RADIUS_SM, bgcolor=C.BG_INPUT, color=C.TEXT_PRIMARY,
+            label_style=ft.TextStyle(color=C.TEXT_SECONDARY),
+            border_color=C.BORDER_COLOR, focused_border_color=C.PRIMARY,
+            keyboard_type=ft.KeyboardType.PHONE,
+        )
+        qty_field = ft.TextField(
+            label="الكمية المضافة", value="0",
+            border_radius=C.RADIUS_SM, bgcolor=C.BG_INPUT, color=C.TEXT_PRIMARY,
+            label_style=ft.TextStyle(color=C.TEXT_SECONDARY),
+            border_color=C.BORDER_COLOR, focused_border_color=C.PRIMARY,
+            keyboard_type=ft.KeyboardType.NUMBER,
+        )
+        unit_price_field = ft.TextField(
+            label="سعر الوحدة الجديد (اختياري)", value=str(float(item.unit_cost or 0)),
+            border_radius=C.RADIUS_SM, bgcolor=C.BG_INPUT, color=C.TEXT_PRIMARY,
+            label_style=ft.TextStyle(color=C.TEXT_SECONDARY),
+            border_color=C.BORDER_COLOR, focused_border_color=C.PRIMARY,
+            keyboard_type=ft.KeyboardType.NUMBER,
+        )
+        supply_price_field = ft.TextField(
+            label="سعر التوريد الجديد (اختياري)", value=str(float(item.supply_cost or 0)),
+            border_radius=C.RADIUS_SM, bgcolor=C.BG_INPUT, color=C.TEXT_PRIMARY,
+            label_style=ft.TextStyle(color=C.TEXT_SECONDARY),
+            border_color=C.BORDER_COLOR, focused_border_color=C.PRIMARY,
+            keyboard_type=ft.KeyboardType.NUMBER,
+        )
+        chk_paid_full = ft.Checkbox(label="دفع كامل", value=True, active_color=C.PRIMARY)
+        paid_amount_field = ft.TextField(
+            label="المبلغ المدفوع", value="0",
+            border_radius=C.RADIUS_SM, bgcolor=C.BG_INPUT, color=C.TEXT_PRIMARY,
+            label_style=ft.TextStyle(color=C.TEXT_SECONDARY),
+            border_color=C.BORDER_COLOR, focused_border_color=C.PRIMARY,
+            keyboard_type=ft.KeyboardType.NUMBER,
+        )
+        lbl_msg = ft.Text("", size=C.TEXT_SM)
+
+        def confirm(e):
+            try:
+                added = Decimal(str(qty_field.value or "0"))
+            except:
+                added = Decimal("0")
+
+            if added <= 0:
+                lbl_msg.value = "⚠ أدخل كمية صحيحة أكبر من صفر"
+                lbl_msg.color = C.COLOR_ERROR
+                page.update(); return
+
+            new_unit = None
+            new_supply = None
+            try:
+                new_unit = Decimal(str(unit_price_field.value)) if unit_price_field.value else None
+            except:
+                new_unit = None
+            try:
+                new_supply = Decimal(str(supply_price_field.value)) if supply_price_field.value else None
+            except:
+                new_supply = None
+
+            if dd_supplier.value == "new":
+                supplier_name = txt_supplier_name.value.strip()
+                supplier_phone = txt_supplier_phone.value.strip()
+                if not supplier_name:
+                    lbl_msg.value = "⚠ اكتب اسم مورد جديد"
+                    lbl_msg.color = C.COLOR_ERROR
+                    page.update(); return
+                db = SessionLocal()
+                try:
+                    sup = Supplier(name=supplier_name, phone=supplier_phone)
+                    db.add(sup); db.flush();
+                    supplier_id = sup.id
+                finally:
+                    db.close()
+            else:
+                supplier_id = int(dd_supplier.value) if dd_supplier.value else None
+
+            db = SessionLocal()
+            try:
+                inv = db.query(InventoryItem).filter(InventoryItem.id == item.id).with_for_update().first()
+                if not inv:
+                    lbl_msg.value = "⚠ الصنف غير موجود في المخزون"
+                    lbl_msg.color = C.COLOR_ERROR
+                    page.update(); return
+
+                inv.quantity += added
+                if new_unit is not None and new_unit > 0:
+                    inv.unit_cost = new_unit
+                if new_supply is not None and new_supply > 0:
+                    inv.supply_cost = new_supply
+                if inv.unit_cost is not None and inv.supply_cost is not None:
+                    inv.profit = Decimal(str(inv.unit_cost or 0)) - Decimal(str(inv.supply_cost or 0))
+
+                cost = new_supply if (new_supply is not None and new_supply > 0) else Decimal(str(inv.supply_cost or 0))
+                total_cost = cost * added
+                if chk_paid_full.value:
+                    paid_amount = total_cost
+                else:
+                    try:
+                        paid_amount = Decimal(str(paid_amount_field.value or "0"))
+                    except:
+                        paid_amount = Decimal("0")
+                remaining_amount = total_cost - paid_amount
+
+                if supplier_id:
+                    log = SupplyLog(
+                        supplier_id=supplier_id,
+                        item_id=inv.id,
+                        quantity_added=added,
+                        cost_at_time=cost,
+                        paid_amount=paid_amount,
+                        total_amount=total_cost,
+                        remaining_amount=remaining_amount,
+                    )
+                    db.add(log)
+
+                db.commit()
+                lbl_msg.value = f"✅ تمت إضافة {added} إلى {inv.name}"
+                lbl_msg.color = C.COLOR_SUCCESS
+            except Exception as ex:
+                db.rollback()
+                lbl_msg.value = f"خطأ: {str(ex)}"
+                lbl_msg.color = C.COLOR_ERROR
+            finally:
+                db.close()
+
+            stock_dlg.open = False
+            on_refresh()
+
+        def cancel(e):
+            stock_dlg.open = False
+            page.update()
+
+        stock_dlg = ft.AlertDialog(
+            modal=True, bgcolor=C.BG_CARD,
+            title=ft.Text(f"⬆️ إضافة كمية إلى {item.name}", weight="bold", color=C.TEXT_PRIMARY),
+            content=ft.Container(width=360, padding=10,
+                content=ft.Column([
+                    dd_supplier,
+                    txt_supplier_name,
+                    txt_supplier_phone,
+                    qty_field,
+                    unit_price_field,
+                    supply_price_field,
+                    chk_paid_full,
+                    paid_amount_field,
+                    lbl_msg], spacing=10)),
+            actions=[
+                ft.FilledButton("حفظ", icon=ft.Icons.CHECK,
+                                style=ft.ButtonStyle(bgcolor=C.COLOR_SUCCESS, color="white"),
+                                on_click=confirm),
+                ft.TextButton("إلغاء", on_click=cancel,
+                              style=ft.ButtonStyle(color=C.TEXT_SECONDARY)),
+            ],
+        )
+        stock_dlg.open = True
+        page.overlay.append(stock_dlg)
+        page.update()
 
     # ========== نافذة إضافة / تعديل ==========
     def open_item_dialog(item, on_refresh):

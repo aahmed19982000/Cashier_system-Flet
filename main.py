@@ -1,5 +1,5 @@
 import flet as ft
-from database.connection import SessionLocal
+from database.connection import SessionLocal, engine, Base
 from database.models import User
 from components.sidebar import build_sidebar
 from views.users import has_permission
@@ -28,6 +28,9 @@ def main(page: ft.Page):
 
     page.bgcolor            = C.BG_MAIN           # ← خلفية داكنة
 
+    # انشاء جميع الجداول إذا لم تكن موجودة (يشمل expenses بعد الإضافة)
+    Base.metadata.create_all(bind=engine)
+
     create_admin_if_not_exists()
 
     current_user = {"id": None, "full_name": None, "role": None}
@@ -42,6 +45,7 @@ def main(page: ft.Page):
         from views.reports   import ReportsView
         from views.users        import UsersView
         from views.rental_items import RentalItemsView
+        from views.expenses     import ExpensesView
 
         pages = {
             "dashboard": DashboardView,
@@ -53,6 +57,7 @@ def main(page: ft.Page):
             "reports":   ReportsView,
             "users":        UsersView,
             "rental_items": RentalItemsView,
+            "expenses":     ExpensesView,
         }
         return pages.get(route, DashboardView)(page, current_user)
 
@@ -72,6 +77,7 @@ def main(page: ft.Page):
                 ),
             ], expand=True, spacing=0)
         )
+        page.update()
 
     def show_login():
         txt_user = ft.TextField(

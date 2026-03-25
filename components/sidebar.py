@@ -8,6 +8,7 @@ NAV_ITEMS = [
     ("العملاء",        ft.Icons.PEOPLE,          "customers"),
     ("نقطة البيع",     ft.Icons.POINT_OF_SALE,   "pos"),
     ("الإيجار",        ft.Icons.CHAIR,           "rentals"),
+    ("المصروفات",      ft.Icons.RECEIPT_LONG,    "expenses"),
     ("التقارير",       ft.Icons.BAR_CHART,       "reports"),
     ("المستخدمين",     ft.Icons.MANAGE_ACCOUNTS, "users"),
     ("بدل الإيجار",     ft.Icons.CHAIR,            "rental_items"),
