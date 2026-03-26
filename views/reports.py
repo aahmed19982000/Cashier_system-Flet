@@ -2,7 +2,7 @@ import flet as ft
 from database.connection import SessionLocal
 from database.models import (
     Order, OrderItem, RentalOrder, InventoryItem,
-    Supplier, SupplyLog, Customer, Expenses
+    Supplier, SupplyLog, Customer, Expenses, Status_order
 )
 import constants as C
 from sqlalchemy import func, and_
@@ -38,13 +38,30 @@ def ReportsView(page: ft.Page, current_user: dict):
         db = SessionLocal()
         try:
             start, end = get_date_range()
+            complete_status = db.query(Status_order).filter(Status_order.status == "مكتمل").first()
+            returned_status = db.query(Status_order).filter(Status_order.status == "مرتجع").first()
+            complete_id = complete_status.id if complete_status else None
+            returned_id = returned_status.id if returned_status else None
+
             sales = db.query(func.sum(Order.total_price)).filter(
                 func.date(Order.created_at) >= start,
                 func.date(Order.created_at) <= end,
+                Order.status_id == complete_id,
             ).scalar() or 0
             orders_count = db.query(Order).filter(
                 func.date(Order.created_at) >= start,
                 func.date(Order.created_at) <= end,
+                Order.status_id == complete_id,
+            ).count()
+            returns = db.query(func.sum(Order.total_price)).filter(
+                func.date(Order.created_at) >= start,
+                func.date(Order.created_at) <= end,
+                Order.status_id == returned_id,
+            ).scalar() or 0
+            returns_count = db.query(Order).filter(
+                func.date(Order.created_at) >= start,
+                func.date(Order.created_at) <= end,
+                Order.status_id == returned_id,
             ).count()
             rentals = db.query(func.sum(RentalOrder.total_price)).filter(
                 RentalOrder.rental_date >= start,
@@ -56,12 +73,14 @@ def ReportsView(page: ft.Page, current_user: dict):
             ).count()
             avg = float(sales) / orders_count if orders_count > 0 else 0
             return {
-                "sales":         float(sales),
-                "orders_count":  orders_count,
-                "rentals":       float(rentals),
-                "rentals_count": rentals_count,
-                "grand_total":   float(sales) + float(rentals),
-                "avg_order":     avg,
+                "sales":          float(sales),
+                "orders_count":   orders_count,
+                "returns":        float(returns),
+                "returns_count":  returns_count,
+                "rentals":        float(rentals),
+                "rentals_count":  rentals_count,
+                "grand_total":    float(sales) + float(rentals) - float(returns),
+                "avg_order":      avg,
             }
         finally:
             db.close()
@@ -70,9 +89,21 @@ def ReportsView(page: ft.Page, current_user: dict):
         db = SessionLocal()
         try:
             start, end = get_date_range()
+            complete_status = db.query(Status_order).filter(Status_order.status == "مكتمل").first()
+            returned_status = db.query(Status_order).filter(Status_order.status == "مرتجع").first()
+            complete_id = complete_status.id if complete_status else None
+            returned_id = returned_status.id if returned_status else None
+
             sales = db.query(Order).filter(
                 func.date(Order.created_at) >= start,
                 func.date(Order.created_at) <= end,
+                Order.status_id == complete_id,
+            ).order_by(Order.created_at.desc()).limit(10).all()
+
+            returned = db.query(Order).filter(
+                func.date(Order.created_at) >= start,
+                func.date(Order.created_at) <= end,
+                Order.status_id == returned_id,
             ).order_by(Order.created_at.desc()).limit(10).all()
 
             rentals = db.query(RentalOrder).filter(
@@ -94,6 +125,20 @@ def ReportsView(page: ft.Page, current_user: dict):
                     "total":    float(o.total_price or 0),
                     "color":    C.COLOR_SUCCESS,
                 })
+            for ret in returned:
+                cname = ""
+                if ret.customer_id:
+                    c = db.query(Customer).filter(Customer.id == ret.customer_id).first()
+                    cname = c.name if c else ""
+                result.append({
+                    "id":       ret.id,
+                    "type":     "مرتجع",
+                    "date":     ret.created_at.strftime("%Y-%m-%d") if ret.created_at else "—",
+                    "customer": cname or "نقدي",
+                    "total":    float(ret.total_price or 0),
+                    "color":    C.COLOR_ERROR,
+                })
+
             for r in rentals:
                 cname = ""
                 if r.customer_id:
@@ -280,6 +325,9 @@ def ReportsView(page: ft.Page, current_user: dict):
                 stat_card("مبيعات مباشرة",
                           f"{stats['sales']:,.2f} {C.CURRENCY}",
                           ft.Icons.SHOPPING_CART, C.COLOR_SUCCESS),
+                stat_card("مرتجعات",
+                          f"{stats['returns']:,.2f} {C.CURRENCY}",
+                          ft.Icons.UNDO, C.COLOR_ERROR),
                 stat_card("إيرادات الإيجار",
                           f"{stats['rentals']:,.2f} {C.CURRENCY}",
                           ft.Icons.CHAIR, C.COLOR_INFO),

@@ -1,6 +1,6 @@
 import flet as ft
 from database.connection import SessionLocal
-from database.models import InventoryItem, Customer, Order, OrderItem, Category, RentalItem, RentalOrder, Rental_status_choices
+from database.models import InventoryItem, Customer, Order, OrderItem, Category, RentalItem, RentalOrder, Rental_status_choices, Status_order
 import constants as C
 from decimal import Decimal
 from services.inventory_tracking_service import InventoryTracker
@@ -674,91 +674,99 @@ def PosView(page: ft.Page, current_user: dict):
         finally:
             db.close()
 
-        # بناء محتوى الفاتورة
+        # بناء محتوى الفاتورة (نمط قريب من التصميم المرجعي)
         invoice_content = ft.Column([
-            # هيدر
             ft.Container(
                 content=ft.Column([
-                    ft.Text(C.APP_NAME, size=C.TEXT_LG, weight="bold",
+                    ft.Text(C.APP_NAME, size=18, weight="bold",
                             color=C.TEXT_PRIMARY, text_align=ft.TextAlign.CENTER,
                             font_family=C.FONT_BOLD),
-                    ft.Text(C.APP_PHONE, size=C.TEXT_SM, color=C.TEXT_SECONDARY,
+                    ft.Text("فاتورة مبيعات", size=14, weight="bold",
+                            color=C.TEXT_ACCENT, text_align=ft.TextAlign.CENTER),
+                    ft.Text(C.APP_PHONE, size=12, color=C.TEXT_SECONDARY,
                             text_align=ft.TextAlign.CENTER),
-                    ft.Divider(color=C.DIVIDER_COLOR),
-                    ft.Row([
-                        ft.Text(f"فاتورة رقم: #{order_id}", size=C.TEXT_SM,
-                                color=C.ACCENT, weight="bold"),
-                        ft.Container(expand=True),
-                        ft.Text(order_date, size=C.TEXT_XS, color=C.TEXT_HINT),
-                    ]),
-                    ft.Row([
-                        ft.Text("العميل:", size=C.TEXT_SM, color=C.TEXT_SECONDARY),
-                        ft.Text(customer_name, size=C.TEXT_SM, color=C.TEXT_PRIMARY,
-                                weight="bold"),
-                    ], spacing=8),
-                    ft.Row([
-                        ft.Text("الدفع:", size=C.TEXT_SM, color=C.TEXT_SECONDARY),
-                        ft.Text(payment, size=C.TEXT_SM, color=C.COLOR_SUCCESS,
-                                weight="bold"),
-                    ], spacing=8),
-                ], spacing=6),
-                padding=10,
+                    ft.Text("شارع السوق - المنطقة التجارية", size=11,
+                            color=C.TEXT_HINT, text_align=ft.TextAlign.CENTER),
+                ], spacing=2),
+                padding=ft.padding.symmetric(vertical=12),
+                bgcolor=ft.Colors.with_opacity(0.06, C.BG_CARD),
+                border_radius=C.RADIUS_MD,
             ),
-            ft.Divider(color=C.DIVIDER_COLOR),
-            # الأصناف
-            ft.Container(
-                content=ft.Column([
-                    ft.Row([
-                        ft.Text("الصنف", expand=True, weight="bold",
-                                color=C.TEXT_SECONDARY, size=C.TEXT_SM),
-                        ft.Text("الكمية", width=50, weight="bold",
-                                color=C.TEXT_SECONDARY, size=C.TEXT_SM,
-                                text_align=ft.TextAlign.CENTER),
-                        ft.Text("السعر", width=60, weight="bold",
-                                color=C.TEXT_SECONDARY, size=C.TEXT_SM,
-                                text_align=ft.TextAlign.CENTER),
-                        ft.Text("الإجمالي", width=70, weight="bold",
-                                color=C.TEXT_SECONDARY, size=C.TEXT_SM,
-                                text_align=ft.TextAlign.LEFT),
-                    ]),
-                    ft.Divider(height=4, color=C.DIVIDER_COLOR),
-                ] + [
-                    ft.Row([
-                        ft.Text(i["name"], expand=True, size=C.TEXT_SM,
-                                color=C.TEXT_PRIMARY,
-                                overflow=ft.TextOverflow.ELLIPSIS),
-                        ft.Text(str(int(i["qty"])), width=50, size=C.TEXT_SM,
-                                color=C.TEXT_PRIMARY, text_align=ft.TextAlign.CENTER),
-                        ft.Text(f"{i['price']:.2f}", width=60, size=C.TEXT_SM,
-                                color=C.TEXT_PRIMARY, text_align=ft.TextAlign.CENTER),
-                        ft.Text(f"{i['subtotal']:.2f}", width=70, size=C.TEXT_SM,
-                                color=C.ACCENT, weight="bold",
-                                text_align=ft.TextAlign.LEFT),
-                    ]) for i in items_data
-                ], spacing=6),
-                bgcolor=C.BG_MAIN, border_radius=C.RADIUS_SM,
-                padding=10, border=ft.border.all(1, C.BORDER_COLOR),
-            ),
-            ft.Divider(color=C.DIVIDER_COLOR),
-            # الإجمالي
-            ft.Container(
-                content=ft.Row([
-                    ft.Container(expand=True),
-                    ft.Column([
-                        ft.Row([
-                            ft.Text("الإجمالي الكلي:", color=C.TEXT_PRIMARY,
-                                    weight="bold", size=C.TEXT_LG),
-                            ft.Text(f"{total:.2f} {C.CURRENCY}", color=C.ACCENT,
-                                    weight="bold", size=C.TEXT_XL),
-                        ], spacing=12),
-                    ]),
+            ft.Divider(thickness=2, color=C.DIVIDER_COLOR),
+            ft.Row([
+                ft.Column([
+                    ft.Text(f"فاتورة #: {order_id}", size=12,
+                            color=C.TEXT_PRIMARY, weight="bold"),
+                    ft.Text(f"التاريخ: {order_date}", size=11,
+                            color=C.TEXT_SECONDARY),
                 ]),
-                padding=ft.padding.symmetric(horizontal=10, vertical=6),
-            ),
+                ft.Column([
+                    ft.Text(f"العميل: {customer_name}", size=11,
+                            color=C.TEXT_SECONDARY),
+                    ft.Text(f"طريقة الدفع: {payment}", size=11,
+                            color=C.TEXT_SECONDARY),
+                ], alignment=ft.MainAxisAlignment.END)
+            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
             ft.Divider(color=C.DIVIDER_COLOR),
-            ft.Text("شكراً لتعاملكم معنا 🙏", size=C.TEXT_SM,
+            # عناوين الأعمدة
+            ft.Row([
+                ft.Text("الصنف", expand=True, size=12,
+                        color=C.TEXT_SECONDARY, weight="bold"),
+                ft.Text("السعر", width=70, size=12,
+                        color=C.TEXT_SECONDARY, text_align=ft.TextAlign.CENTER,
+                        weight="bold"),
+                ft.Text("الكمية", width=60, size=12,
+                        color=C.TEXT_SECONDARY, text_align=ft.TextAlign.CENTER,
+                        weight="bold"),
+                ft.Text("الإجمالي", width=70, size=12,
+                        color=C.TEXT_SECONDARY, text_align=ft.TextAlign.RIGHT,
+                        weight="bold"),
+            ], spacing=6),
+            ft.Divider(height=2, color=C.DIVIDER_COLOR),
+            # بنود الفاتورة
+            *[
+                ft.Row([
+                    ft.Text(i["name"], expand=True, size=12,
+                            color=C.TEXT_PRIMARY,
+                            overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.Text(f"{i['price']:.2f}", width=70, size=12,
+                            color=C.TEXT_PRIMARY, text_align=ft.TextAlign.CENTER),
+                    ft.Text(str(int(i["qty"])), width=60, size=12,
+                            color=C.TEXT_PRIMARY, text_align=ft.TextAlign.CENTER),
+                    ft.Text(f"{i['subtotal']:.2f}", width=70, size=12,
+                            color=C.TEXT_PRIMARY, text_align=ft.TextAlign.RIGHT),
+                ], spacing=6)
+                for i in items_data
+            ],
+            ft.Divider(color=C.DIVIDER_COLOR),
+            # ملخص الحساب
+            ft.Column([
+                ft.Row([
+                    ft.Text("المجموع الفرعي:", color=C.TEXT_SECONDARY,
+                            size=12),
+                    ft.Text(f"{sum(i['subtotal'] for i in items_data):.2f} {C.CURRENCY}",
+                            color=C.TEXT_PRIMARY, size=12, weight="bold"),
+                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+                ft.Row([
+                    ft.Text("الخصم:", color=C.TEXT_SECONDARY, size=12),
+                    ft.Text(f"{(sum(i['subtotal'] for i in items_data)-total):.2f} {C.CURRENCY}",
+                            color=C.COLOR_ERROR if total < sum(i['subtotal'] for i in items_data) else C.TEXT_PRIMARY,
+                            size=12, weight="bold"),
+                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+                ft.Divider(color=C.DIVIDER_COLOR),
+                ft.Row([
+                    ft.Text("الإجمالي النهائي:", color=C.TEXT_PRIMARY,
+                            size=14, weight="bold"),
+                    ft.Text(f"{total:.2f} {C.CURRENCY}", color=C.ACCENT,
+                            size=16, weight="bold"),
+                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+            ], spacing=4),
+            ft.Divider(color=C.DIVIDER_COLOR),
+            ft.Text("✅ شكراً لتعاملكم. نتمنى لكم يوماً موفقاً.", size=12,
                     color=C.TEXT_HINT, text_align=ft.TextAlign.CENTER),
-        ], spacing=6)
+            ft.Text("رقم الخدمة: 010-9943-7596 | واتساب: 010-9943-7596", size=10,
+                    color=C.TEXT_HINT, text_align=ft.TextAlign.CENTER),
+        ], spacing=8)
 
         def close(e):
             print_dlg.open = False
@@ -901,7 +909,7 @@ def PosView(page: ft.Page, current_user: dict):
                 page.update()
                 return
 
-            order = return_dlg.data["order"]
+            order_id = return_dlg.data["order"].id
             items = return_dlg.data["items"]
 
             db = SessionLocal()
@@ -923,7 +931,13 @@ def PosView(page: ft.Page, current_user: dict):
                         for ri in rental_items_to_return:
                             ri.status_id = available_status.id
 
-                # ربما تحديث حالة الطلب إلى "مرجوع" إذا كان هناك حقل لذلك، لكن افترض عدم وجود
+                # جلب الطلب من session الجديدة وتحديث حالته إلى "مرتجع"
+                order = db.query(Order).filter(Order.id == order_id).first()
+                if order:
+                    returned_status = db.query(Status_order).filter(Status_order.status == "مرتجع").first()
+                    if returned_status:
+                        order.status_id = returned_status.id
+
                 db.commit()
 
             except Exception as ex:
@@ -936,7 +950,7 @@ def PosView(page: ft.Page, current_user: dict):
 
             return_dlg.open = False
             refresh_products()
-            show_snack(f"✅ تم إرجاع الطلب #{order.id}", C.COLOR_SUCCESS)
+            show_snack(f"✅ تم إرجاع الطلب #{order_id}", C.COLOR_SUCCESS)
 
         return_dlg = ft.AlertDialog(
             modal=True, bgcolor=C.BG_CARD,
